@@ -1,0 +1,284 @@
+namespace MusicPlaylistApp;
+
+public interface IPlayable
+{
+    string Title { get; }
+    int DurationSeconds { get; }
+}
+
+public class Song : IPlayable
+{
+    public string Title { get; }
+    public string Artist { get; }
+    public int DurationSeconds { get; }
+
+    public Song(string title, string artist, int durationSeconds)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+            throw new ArgumentException("Назва треку не може бути порожньою.");
+        if (string.IsNullOrWhiteSpace(artist))
+            throw new ArgumentException("Виконавець не може бути порожнім.");
+        if (durationSeconds <= 0)
+            throw new ArgumentOutOfRangeException(nameof(durationSeconds), "Тривалість має бути додатною.");
+
+        Title = title.Trim();
+        Artist = artist.Trim();
+        DurationSeconds = durationSeconds;
+    }
+
+    public override string ToString() => $"{Artist} — «{Title}» ({DurationSeconds / 60}:{DurationSeconds % 60:D2})";
+}
+
+public class TrackStartedEventArgs<T> : EventArgs
+{
+    public T Track { get; }
+    public int Position { get; }
+
+    public TrackStartedEventArgs(T track, int position)
+    {
+        Track = track;
+        Position = position;
+    }
+}
+
+public class Playlist<T> where T : IPlayable
+{
+    private readonly List<T> _tracks = new();
+    private Func<int, int, int>? _nextTrackRule;
+    private int _currentIndex = -1;
+
+    public event EventHandler<TrackStartedEventArgs<T>>? TrackStarted;
+
+    public int Count => _tracks.Count;
+    public int CurrentIndex => _currentIndex;
+
+    public void Add(T track)
+    {
+        _tracks.Add(track);
+        if (_currentIndex == -1)
+        {
+            _currentIndex = 0;
+        }
+    }
+
+    public void SetNextTrackRule(Func<int, int, int>? rule)
+    {
+        _nextTrackRule = rule;
+    }
+
+    public void Next()
+    {
+        if (_tracks.Count == 0)
+        {
+            return;
+        }
+
+        if (_currentIndex < 0)
+        {
+            _currentIndex = 0;
+        }
+        else
+        {
+            _currentIndex = _nextTrackRule is not null
+                ? _nextTrackRule(_currentIndex, _tracks.Count)
+                : (_currentIndex + 1) % _tracks.Count;
+        }
+
+        OnTrackStarted(new TrackStartedEventArgs<T>(_tracks[_currentIndex], _currentIndex));
+    }
+
+    public int GetTotalDuration()
+    {
+        int total = 0;
+        foreach (T track in _tracks)
+        {
+            total += track.DurationSeconds;
+        }
+        return total;
+    }
+
+    public void ForEach(Action<T> action)
+    {
+        foreach (T track in _tracks)
+        {
+            action(track);
+        }
+    }
+
+    protected virtual void OnTrackStarted(TrackStartedEventArgs<T> e) =>
+        TrackStarted?.Invoke(this, e);
+}
+
+class Program
+{
+    static void Main()
+    {
+        Console.OutputEncoding = System.Text.Encoding.UTF8;
+        Console.InputEncoding = System.Text.Encoding.UTF8;
+
+        // 1. Узагальнена колекція, заповнена наперед у коді
+        var playlist = new Playlist<Song>();
+        playlist.Add(new Song("Обійми", "Океан Ельзи", 224));
+        playlist.Add(new Song("Stefania", "Kalush Orchestra", 179));
+        playlist.Add(new Song("Шум", "Go_A", 172));
+        playlist.Add(new Song("Фортеця Бахмут", "Антитіла", 205));
+
+        // 2. Підписники на подію TrackStarted
+        List<string> listeningHistory = new();
+
+        // Підписник 1: іменований метод
+        playlist.TrackStarted += OnTrackStartedConsole;
+
+        // Підписник 2: лямбда-вираз із замиканням локальної змінної listeningHistory
+        playlist.TrackStarted += (sender, e) =>
+        {
+            string entry = $"[{DateTime.Now:HH:mm:ss}] #{e.Position + 1}: {e.Track}";
+            listeningHistory.Add(entry);
+        };
+
+        string currentModeName = "По порядку";
+        bool isRunning = true;
+
+        while (isRunning)
+        {
+            Console.WriteLine($"\n=== Музичний плейлист (Режим: {currentModeName}) ===");
+            Console.WriteLine("0. Вихід");
+            Console.WriteLine("1. Додати трек");
+            Console.WriteLine("2. Показати плейлист");
+            Console.WriteLine("3. Наступний трек");
+            Console.WriteLine("4. Обрати режим відтворення");
+            Console.WriteLine("5. Показати історію прослуховування");
+
+            int choice = ReadInt("Ваш вибір: ", 0, 5);
+            isRunning = choice switch
+            {
+                1 => HandleAddTrack(playlist),
+                2 => HandleShowPlaylist(playlist),
+                3 => HandleNextTrack(playlist),
+                4 => HandleChooseMode(playlist, ref currentModeName),
+                5 => HandleShowHistory(listeningHistory),
+                0 => false,
+                _ => true
+            };
+        }
+
+        Console.WriteLine("Роботу завершено.");
+    }
+
+    static void OnTrackStartedConsole(object? sender, TrackStartedEventArgs<Song> e)
+    {
+        Console.WriteLine($"▶ Зараз грає [позиція {e.Position + 1}]: {e.Track}");
+    }
+
+    static bool HandleAddTrack(Playlist<Song> playlist)
+    {
+        string title = ReadNonEmpty("Назва треку: ");
+        string artist = ReadNonEmpty("Виконавець: ");
+        int duration = ReadInt("Тривалість (у секундах): ", 1, 36000);
+        playlist.Add(new Song(title, artist, duration));
+        Console.WriteLine("Трек додано до плейлиста.");
+        return true;
+    }
+
+    static bool HandleShowPlaylist(Playlist<Song> playlist)
+    {
+        if (playlist.Count == 0)
+        {
+            Console.WriteLine("Плейлист порожній.");
+            return true;
+        }
+
+        Console.WriteLine("\n--- Список треків ---");
+        int idx = 0;
+        playlist.ForEach(song =>
+        {
+            string marker = idx == playlist.CurrentIndex ? " [ПОТОЧНИЙ]" : "";
+            Console.WriteLine($"{idx + 1}. {song}{marker}");
+            idx++;
+        });
+
+        int totalSec = playlist.GetTotalDuration();
+        Console.WriteLine($"Загальна тривалість: {totalSec / 60} хв {totalSec % 60:D2} с ({totalSec} с)");
+        return true;
+    }
+
+    static bool HandleNextTrack(Playlist<Song> playlist)
+    {
+        if (playlist.Count == 0)
+        {
+            Console.WriteLine("Плейлист порожній.");
+            return true;
+        }
+        playlist.Next();
+        return true;
+    }
+
+    static bool HandleChooseMode(Playlist<Song> playlist, ref string modeName)
+    {
+        Console.WriteLine("1. По порядку");
+        Console.WriteLine("2. Повтор поточного треку");
+        Console.WriteLine("3. Випадковий порядок");
+        Console.WriteLine("4. У зворотному порядку");
+
+        int mode = ReadInt("Оберіть режим: ", 1, 4);
+        switch (mode)
+        {
+            case 1:
+                playlist.SetNextTrackRule(null);
+                modeName = "По порядку";
+                break;
+            case 2:
+                playlist.SetNextTrackRule((current, count) => current);
+                modeName = "Повтор треку";
+                break;
+            case 3:
+                playlist.SetNextTrackRule((current, count) => Random.Shared.Next(count));
+                modeName = "Випадковий";
+                break;
+            case 4:
+                playlist.SetNextTrackRule((current, count) => (current - 1 + count) % count);
+                modeName = "У зворотному порядку";
+                break;
+        }
+
+        Console.WriteLine($"Встановлено режим: {modeName}");
+        return true;
+    }
+
+    static bool HandleShowHistory(List<string> history)
+    {
+        if (history.Count == 0)
+        {
+            Console.WriteLine("Історія прослуховування порожня.");
+            return true;
+        }
+
+        Console.WriteLine("\n--- Історія прослуховування ---");
+        foreach (string item in history)
+        {
+            Console.WriteLine(item);
+        }
+        return true;
+    }
+
+    static string ReadNonEmpty(string prompt)
+    {
+        while (true)
+        {
+            Console.Write(prompt);
+            string? input = Console.ReadLine();
+            if (!string.IsNullOrWhiteSpace(input)) return input.Trim();
+            Console.WriteLine("Рядок не може бути порожнім.");
+        }
+    }
+
+    static int ReadInt(string prompt, int min, int max)
+    {
+        while (true)
+        {
+            Console.Write(prompt);
+            if (int.TryParse(Console.ReadLine(), out int val) && val >= min && val <= max) return val;
+            Console.WriteLine($"Введіть ціле число від {min} до {max}.");
+        }
+    }
+}
